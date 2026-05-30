@@ -1,7 +1,10 @@
 <script setup>
-import { ref, computed, nextTick } from 'vue'
+import { ref, computed, nextTick, onMounted, watch } from 'vue'
 import MarkdownIt from 'markdown-it'
 import html2pdf from 'html2pdf.js'
+
+import DashboardHeader from './components/DashboardHeader.vue'
+import TerminalLogs from './components/TerminalLogs.vue'
 
 const md = new MarkdownIt()
 
@@ -9,12 +12,27 @@ const ticker = ref('')
 const date = ref(new Date().toISOString().split('T')[0])
 const selectedAnalysts = ref(['market', 'social', 'news', 'fundamentals'])
 const researchDepth = ref('medium')
-const llmModel = ref('deepseek-v4-pro')
+
+const providers = ref([])
+const selectedProvider = ref('openai')
+const llmModel = ref('gpt-4')
+
+const currentProviderModels = computed(() => {
+  const provider = providers.value.find(p => p.id === selectedProvider.value)
+  return provider ? provider.models : []
+})
+
+watch(selectedProvider, (newProviderId) => {
+  const provider = providers.value.find(p => p.id === newProviderId)
+  if (provider && provider.models.length > 0) {
+    llmModel.value = provider.models[0].id
+  }
+})
+
 const loading = ref(false)
 const error = ref(null)
 const report = ref(null)
 const logs = ref('')
-const terminalRef = ref(null)
 
 const agentStatus = ref({})
 const messages = ref([])
@@ -83,6 +101,22 @@ const displayedReport = computed(() => {
 
 const API_BASE_URL = 'http://localhost:8000'
 
+onMounted(async () => {
+  try {
+    const res = await fetch(`${API_BASE_URL}/api/providers`)
+    const data = await res.json()
+    providers.value = data.providers
+    
+    const defaultProvider = providers.value.find(p => p.has_key)
+    if (defaultProvider) {
+      selectedProvider.value = defaultProvider.id
+      llmModel.value = defaultProvider.models[0].id
+    }
+  } catch (err) {
+    console.error("Failed to load providers", err)
+  }
+})
+
 const analyzeStock = async () => {
   if (!ticker.value || !ticker.value.trim()) {
     error.value = "Please enter a valid Stock Ticker."
@@ -111,6 +145,7 @@ const analyzeStock = async () => {
         date: date.value,
         selected_analysts: selectedAnalysts.value,
         research_depth: researchDepth.value,
+        llm_provider: selectedProvider.value,
         llm_model: llmModel.value
       })
     })
@@ -150,7 +185,7 @@ const downloadReport = () => {
   element.style.lineHeight = "1.6"
   element.style.color = "#333"
   element.style.padding = "20px"
-  element.style.width = "800px" // Fix width to ensure proper text wrapping in PDF
+  element.style.width = "800px" 
   element.style.position = 'absolute'
   element.style.left = '-9999px'
   element.style.top = '0'
@@ -178,13 +213,7 @@ const downloadReport = () => {
   })
 }
 
-const scrollToBottom = () => {
-  nextTick(() => {
-    if (terminalRef.value) {
-      terminalRef.value.scrollTop = terminalRef.value.scrollHeight
-    }
-  })
-}
+
 
 const pollStatus = async (taskId) => {
   try {
@@ -213,7 +242,6 @@ const pollStatus = async (taskId) => {
       loading.value = false
     } else {
       logs.value = data.logs || logs.value
-      scrollToBottom()
       setTimeout(() => pollStatus(taskId), 1000)
     }
   } catch (err) {
@@ -225,10 +253,7 @@ const pollStatus = async (taskId) => {
 
 <template>
   <main>
-    <header class="header">
-      <h1>TradingAgents AI</h1>
-      <p class="subtitle">Your personal multi-agent financial research team.</p>
-    </header>
+    <DashboardHeader />
 
     <div class="layout-container">
       <!-- LEFT PANEL -->
@@ -277,10 +302,20 @@ const pollStatus = async (taskId) => {
           </div>
 
           <div class="input-group">
+            <label>AI Provider</label>
+            <select v-model="selectedProvider" class="retro-input" :disabled="loading">
+              <option v-for="p in providers" :key="p.id" :value="p.id" :disabled="!p.has_key">
+                {{ p.name }} {{ p.has_key ? '(Ready)' : '(Missing API Key)' }}
+              </option>
+            </select>
+          </div>
+
+          <div class="input-group">
             <label>LLM Model</label>
-            <select v-model="llmModel" class="retro-input" :disabled="loading">
-              <option value="deepseek-v4-pro">DeepSeek V4 Pro</option>
-              <option value="deepseek-v4-flash">DeepSeek V4 Flash</option>
+            <select v-model="llmModel" class="retro-input" :disabled="loading || currentProviderModels.length === 0">
+              <option v-for="m in currentProviderModels" :key="m.id" :value="m.id">
+                {{ m.name }}
+              </option>
             </select>
           </div>
 
@@ -307,14 +342,7 @@ const pollStatus = async (taskId) => {
           <p>This usually takes 1-3 minutes as our Fundamental, Technical, and Sentiment agents analyze the market.</p>
         </div>
 
-        <div v-if="logs" class="retro-card terminal-card">
-          <div class="terminal-header">
-            <span>Agent Terminal</span>
-          </div>
-          <div class="terminal-window" ref="terminalRef">
-            <pre>{{ logs }}</pre>
-          </div>
-        </div>
+        <TerminalLogs v-if="logs" :logs="logs" />
       </div>
 
       <!-- RIGHT PANEL -->
@@ -388,11 +416,6 @@ const pollStatus = async (taskId) => {
 </template>
 
 <style scoped>
-.header {
-  text-align: center;
-  margin-bottom: 2rem;
-}
-
 .form-container {
   display: flex;
   flex-direction: column;
@@ -468,43 +491,7 @@ const pollStatus = async (taskId) => {
   color: var(--primary);
 }
 
-.report-card {
-  background-color: white;
-}
 
-.terminal-card {
-  background-color: #2b2b2b;
-  color: #00ff00;
-  border-radius: 8px;
-  overflow: hidden;
-  padding: 0;
-  border: 3px solid #000;
-  text-align: left;
-}
-
-.terminal-header {
-  background-color: #e0e0e0;
-  color: #000;
-  padding: 0.5rem 1rem;
-  font-weight: bold;
-  border-bottom: 3px solid #000;
-}
-
-.terminal-window {
-  padding: 1rem;
-  max-height: 300px;
-  overflow-y: auto;
-  font-family: monospace;
-  font-size: 0.9rem;
-}
-
-.terminal-window pre {
-  margin: 0;
-  white-space: pre-wrap;
-  word-wrap: break-word;
-}
-
-/* Layout Utilities */
 .layout-container {
   display: flex;
   flex-direction: column;
@@ -629,21 +616,7 @@ const pollStatus = async (taskId) => {
   flex: 1;
 }
 
-/* Visually appealing markdown typography */
-.markdown-body {
-  font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-  line-height: 1.6;
-  color: #333;
-}
-.markdown-body h1, .markdown-body h2, .markdown-body h3 {
-  border-bottom: 1px solid #eaecef;
-  padding-bottom: 0.3em;
-  margin-top: 1.5em;
-  margin-bottom: 0.5em;
-}
-.markdown-body ul {
-  padding-left: 2em;
-}
+
 
 .data-table {
   width: 100%;

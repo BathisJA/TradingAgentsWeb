@@ -126,7 +126,6 @@ class MessageBuffer:
         self.messages = deque(maxlen=max_length)
         self.tool_calls = deque(maxlen=max_length)
         self.current_report = None
-        self.final_report = None
         self.agent_status = {}
         self.current_agent = None
         self.report_sections = {}
@@ -147,7 +146,6 @@ class MessageBuffer:
             if analyst_key is None or analyst_key in self.selected_analysts:
                 self.report_sections[section] = None
         self.current_report = None
-        self.final_report = None
         self.current_agent = None
         self.messages.clear()
         self.tool_calls.clear()
